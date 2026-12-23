@@ -10,9 +10,11 @@ class Headset:
         ("camera_matrix", "(3,3)d"),
         ("offset_x", "<f8"),
         ("offset_y", "<f8"),
+        ("remap_distance", "<f8"),
     ])
 
     def __init__(self, scale, calib_path = f"data/headset.json"):
+        self.remap_distance = 1.5  # metres, zero for rotation only
         self.calib = None
         with open(calib_path, 'r') as calib_file:
             self.calib = json.load(calib_file)
@@ -53,12 +55,12 @@ class Headset:
         imgremap = cv2.remap(frame, self.maps[side][0], self.maps[side][1], cv2.INTER_LINEAR)
         return imgremap
         
-    def wrap(self, dir_vec, side, remap_distance=1.5):
+    def wrap(self, dir_vec, side):
         affine = self.affine[side]
-        if remap_distance is None:
+        if self.remap_distance == 0.0:
             point = affine[:3, :3] @ dir_vec
         else:
-            point = affine[:3, :3] @ (dir_vec * remap_distance) + affine[:3, 3]
+            point = affine[:3, :3] @ (dir_vec * self.remap_distance) + affine[:3, 3]
         return (self.P[side][:3, :3] @ (point / point[2]))[:2]
 
     def create_calibration(self, affine_matrix, camera_matrix, offset=(0, 0)):
@@ -66,6 +68,7 @@ class Headset:
         data["extrinsics_affine_matrix"][0] = affine_matrix
         data["camera_matrix"][0] = camera_matrix
         data["offset_x"][0], data["offset_y"][0] = offset
+        data["remap_distance"][0] = self.remap_distance
         return data
 
     def save_calibration(self, path, side, offset=(0, 0)):

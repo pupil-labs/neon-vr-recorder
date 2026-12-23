@@ -1,5 +1,4 @@
 from collections import deque
-from math import isclose
 
 import cv2
 
@@ -66,8 +65,7 @@ class OffsetEditor:
         self.frame = None
         self.point = None
         self.snapshot = None
-        self.saved_offset = headset.load_offset(self.calibration_path)
-        self.active_offset = self.saved_offset
+        self.active_offset = headset.load_offset(self.calibration_path)
 
     def pixel_offset(self, image):
         height, width = image.shape[:2]
@@ -86,41 +84,40 @@ class OffsetEditor:
         if point is not None:
             corrected = point + self.pixel_offset(preview)
             cv2.circle(preview, corrected.round().astype(int), 10, (0, 0, 255), 2)
-        hint = "O: offset correction"
-        if self.active_offset != self.saved_offset:
-            hint += "   P: save offset"
-        self.label(preview, hint)
+        self.label(preview, "O: offset correction   R: reset offset")
         cv2.imshow("frame", preview)
 
     def apply_offset(self):
         height, width = self.snapshot.shape[:2]
-        dx, dy = self.offset
-        self.active_offset = (dx / width, dy / height)
-        if all(isclose(a, b, abs_tol=1e-12) for a, b in zip(self.active_offset, self.saved_offset)):
-            self.active_offset = self.saved_offset
+        dx, dy = self.offset_px
+        self.save_offset((dx / width, dy / height))
+
+    def reset_offset(self):
+        self.save_offset((0.0, 0.0))
+
+    def save_offset(self, offset):
+        self.headset.save_calibration(self.calibration_path, self.side, offset)
+        self.active_offset = offset
 
     def handle_key(self, key):
         key = chr(key).lower() if key >= 0 else ""
         if self.snapshot is None:
-            if key == "p" and self.active_offset != self.saved_offset:
-                self.headset.save_calibration(self.calibration_path, self.side, self.active_offset)
-                self.saved_offset = self.active_offset
+            if key == "r":
+                self.reset_offset()
                 return
             if key != "o" or self.point is None:
                 return
             # Remap once more to freeze a clean image without the live overlays.
             self.snapshot = self.headset.unwrap(self.frame, self.side)
             self.raw_point = self.point.copy()
-            self.offset = self.pixel_offset(self.snapshot)
-            self.original = (self.raw_point + self.offset).round().astype(int)
+            self.offset_px = self.pixel_offset(self.snapshot)
+            self.original = (self.raw_point + self.offset_px).round().astype(int)
         elif cv2.getWindowProperty(self.window, cv2.WND_PROP_VISIBLE) < 1:
             self.snapshot = None
             return
         elif key in self.moves:
             dx, dy = self.moves[key]
-            self.offset = (self.offset[0] + dx, self.offset[1] + dy)
-        elif key == "r":
-            self.offset = (0, 0)
+            self.offset_px = (self.offset_px[0] + dx, self.offset_px[1] + dy)
         elif key in ("\r", "\n", "\x1b"):
             if key != "\x1b":
                 self.apply_offset()
@@ -132,9 +129,9 @@ class OffsetEditor:
 
         preview = self.snapshot.copy()
         cv2.circle(preview, self.original, 14, (150, 150, 150), 3)
-        corrected = (self.raw_point + self.offset).round().astype(int)
+        corrected = (self.raw_point + self.offset_px).round().astype(int)
         cv2.circle(preview, corrected, 10, (0, 0, 255), 2)
-        self.label(preview, "WASD: move   R: reset   Enter: apply   Esc: cancel")
+        self.label(preview, "WASD: move   Enter: apply   Esc: cancel")
         cv2.imshow(self.window, preview)
 
 
