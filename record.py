@@ -1,4 +1,7 @@
 from collections import deque
+from math import isclose
+
+import cv2
 
 
 class MatchingConsumer:
@@ -47,8 +50,95 @@ class MatchingConsumer:
         return frame, gaze.popleft()
 
 
+class OffsetEditor:
+    window = "Gaze offset correction"
+    calibration_path = "export/gaze_remap_calibration.bin"
+    moves = {
+        "w": (0, -1),
+        "a": (-1, 0),
+        "s": (0, 1),
+        "d": (1, 0),
+    }
+
+    def __init__(self, headset, side):
+        self.headset = headset
+        self.side = side
+        self.frame = None
+        self.point = None
+        self.snapshot = None
+        self.saved_offset = headset.load_offset(self.calibration_path)
+        self.active_offset = self.saved_offset
+
+    def pixel_offset(self, image):
+        height, width = image.shape[:2]
+        x, y = self.active_offset
+        return x * width, y * height
+
+    @staticmethod
+    def label(image, text):
+        for color, thickness in (((0, 0, 0), 4), ((255, 255, 255), 1)):
+            cv2.putText(image, text, (12, 30), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.65, color, thickness, cv2.LINE_AA)
+
+    def show(self, frame, point):
+        self.frame, self.point = frame, point
+        preview = self.headset.unwrap(frame, self.side)
+        if point is not None:
+            corrected = point + self.pixel_offset(preview)
+            cv2.circle(preview, corrected.round().astype(int), 10, (0, 0, 255), 2)
+        hint = "O: offset correction"
+        if self.active_offset != self.saved_offset:
+            hint += "   P: save offset"
+        self.label(preview, hint)
+        cv2.imshow("frame", preview)
+
+    def apply_offset(self):
+        height, width = self.snapshot.shape[:2]
+        dx, dy = self.offset
+        self.active_offset = (dx / width, dy / height)
+        if all(isclose(a, b, abs_tol=1e-12) for a, b in zip(self.active_offset, self.saved_offset)):
+            self.active_offset = self.saved_offset
+
+    def handle_key(self, key):
+        key = chr(key).lower() if key >= 0 else ""
+        if self.snapshot is None:
+            if key == "p" and self.active_offset != self.saved_offset:
+                self.headset.save_calibration(self.calibration_path, self.side, self.active_offset)
+                self.saved_offset = self.active_offset
+                return
+            if key != "o" or self.point is None:
+                return
+            # Remap once more to freeze a clean image without the live overlays.
+            self.snapshot = self.headset.unwrap(self.frame, self.side)
+            self.raw_point = self.point.copy()
+            self.offset = self.pixel_offset(self.snapshot)
+            self.original = (self.raw_point + self.offset).round().astype(int)
+        elif cv2.getWindowProperty(self.window, cv2.WND_PROP_VISIBLE) < 1:
+            self.snapshot = None
+            return
+        elif key in self.moves:
+            dx, dy = self.moves[key]
+            self.offset = (self.offset[0] + dx, self.offset[1] + dy)
+        elif key == "r":
+            self.offset = (0, 0)
+        elif key in ("\r", "\n", "\x1b"):
+            if key != "\x1b":
+                self.apply_offset()
+            cv2.destroyWindow(self.window)
+            self.snapshot = None
+            return
+        else:
+            return
+
+        preview = self.snapshot.copy()
+        cv2.circle(preview, self.original, 14, (150, 150, 150), 3)
+        corrected = (self.raw_point + self.offset).round().astype(int)
+        cv2.circle(preview, corrected, 10, (0, 0, 255), 2)
+        self.label(preview, "WASD: move   R: reset   Enter: apply   Esc: cancel")
+        cv2.imshow(self.window, preview)
+
+
 if __name__ == "__main__":
-    import cv2
     import numpy as np
     # Workaround for https://github.com/opencv/opencv/issues/21952
     cv2.imshow("cv/av bug", np.zeros(1))
@@ -79,6 +169,7 @@ if __name__ == "__main__":
         info = {}
         headset = Headset(scale)
         matcher = MatchingConsumer()
+        editor = OffsetEditor(headset, side)
         client_gaze = NeonClient(args.ip, args.port, record=args.record)
         neon = Neon(client_gaze.ip, client_gaze.port)
         device = adb.device_list()[args.di]
@@ -109,13 +200,13 @@ if __name__ == "__main__":
             while(True):
                 frame, gaze = matcher.next_match()
                 if frame is not None:
-                    undistorted = headset.unwrap(frame[1], side)
+                    point = None
                     if gaze is not None:
                         gaze_dir = neon.get_gaze_dir(gaze[1])
                         point = headset.wrap(gaze_dir, side)
-                        cv2.circle(undistorted, point, 10, (0, 0, 255), 2)
-                    cv2.imshow("frame", undistorted)
-                cv2.waitKey(10)
+                    editor.show(frame[1], point)
+                waitedKey = cv2.waitKey(10)
+                editor.handle_key(waitedKey)
         except KeyboardInterrupt:
             pass
 
