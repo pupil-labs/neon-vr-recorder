@@ -3,7 +3,7 @@ import abc
 import const
 import threading
 
-from pupil_labs.realtime_api.simple import Device
+from pupil_labs.realtime_api.simple import Device, discover_one_device
 from typing import Any, Callable, Optional, Tuple, Union
 
 import os
@@ -81,20 +81,20 @@ class StreamClient(abc.ABC):
 class NeonClient(StreamClient):
     def __init__(self, ip=None, port=None, device=None, record=False):
         super().__init__(const.PlEvents)
-        self.ip = ip
-        self.port = port
+        if device is None:
+            if ip is not None and port is not None:
+                device = Device(ip, port)
+            else:
+                device = discover_one_device()
+            if device is None:
+                raise ConnectionError("No device found.")
+        self.ip = device.address
+        self.port = device.port
         self.device = device
         self.record = record
         return
-        
+
     def _stream_loop(self):
-        if self.device is None:
-            if self.ip is not None and self.port is not None:
-                self.device = Device(self.ip, self.port)
-            else:
-                self.device = discover_one_device()
-            if self.device is None:
-                raise ConnectionError("No device found.")
         self.offset = self.device.estimate_time_offset().time_offset_ms.mean
         print("Offset:", self.offset)
 
